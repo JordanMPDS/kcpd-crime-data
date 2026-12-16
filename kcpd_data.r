@@ -1,7 +1,8 @@
 # Databricks notebook source
 suppressMessages(library(tidyverse))
 suppressMessages(library(sparklyr))
-suppressMessages(library(RSocrata))
+suppressMessages(library(httr))
+suppressMessages(library(jsonlite))
 suppressMessages(library(DBI))
 suppressMessages(library(glue))
 suppressMessages(library(arrow))
@@ -13,9 +14,44 @@ sc <- spark_connect(method = "databricks")
 
 # COMMAND ----------
 
+# Read a Socrata dataset page by page. Replaces RSocrata::read.socrata, which is no longer on CRAN.
+# Every package used here ships with the Databricks Runtime, so the job needs no extra libraries.
+read_socrata <- function(url, page_size = 50000) {
+  pages <- list()
+  offset <- 0
+  types <- NULL
+  repeat {
+    resp <- GET(url, query = list(`$limit` = page_size, `$offset` = offset, `$order` = ":id"))
+    stop_for_status(resp)
+    if (is.null(types)) {
+      fields <- headers(resp)[["x-soda2-fields"]]
+      soda_types <- headers(resp)[["x-soda2-types"]]
+      types <- if (!is.null(fields) && !is.null(soda_types)) {
+        setNames(fromJSON(soda_types), fromJSON(fields))
+      } else {
+        character(0)
+      }
+    }
+    page <- fromJSON(content(resp, as = "text", encoding = "UTF-8"), flatten = TRUE)
+    if (NROW(page) == 0) break
+    pages[[length(pages) + 1]] <- page
+    if (NROW(page) < page_size) break
+    offset <- offset + page_size
+  }
+  df <- bind_rows(pages)
+  # Turn Socrata timestamp and date columns into POSIXct, as read.socrata did
+  date_cols <- intersect(names(types)[types %in% c("floating_timestamp", "calendar_date")], names(df))
+  for (col in date_cols) {
+    df[[col]] <- as.POSIXct(df[[col]], format = "%Y-%m-%dT%H:%M:%OS", tz = "UTC")
+  }
+  df
+}
+
+# COMMAND ----------
+
 # Read CSV from API and manipulate before saving
 message("Starting data read")
-results_df <- read.socrata("https://data.kcmo.org/resource/isbe-v4d8.json")
+results_df <- read_socrata("https://data.kcmo.org/resource/isbe-v4d8.json")
 message("Data read completed")
 
 # COMMAND ----------
