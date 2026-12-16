@@ -105,8 +105,10 @@ mutate(duration = to_date - from_date)
 
 # COMMAND ----------
 
-# Creating table
-isbev4d8_spark %>% spark_write_table('datakc.tables.kcpd_crime_data', mode = 'overwrite')
+# Creating table. overwriteSchema lets column types change, e.g. date columns that RSocrata
+# used to write as TIMESTAMP_NTZ now arrive as TIMESTAMP (UTC).
+isbev4d8_spark %>% spark_write_table('datakc.tables.kcpd_crime_data', mode = 'overwrite',
+                                     options = list(overwriteSchema = "true"))
 
 # COMMAND ----------
 
