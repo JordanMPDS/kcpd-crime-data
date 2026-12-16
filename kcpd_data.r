@@ -17,9 +17,10 @@ sc <- spark_connect(method = "databricks")
 # Read a Socrata dataset page by page. Replaces RSocrata::read.socrata, which is no longer on CRAN.
 # Every package used here ships with the Databricks Runtime, so the job needs no extra libraries.
 socrata_get <- function(url, params) {
-  # Build the query by hand so the $ in $limit, $offset and $order is sent as is
+  # Build the query by hand so the $ in $limit, $offset and $order is sent as is,
+  # and numbers like 100000 are never written as 1e+05
   query <- paste0(names(params), "=",
-                  vapply(params, function(v) URLencode(as.character(v), reserved = TRUE), ""),
+                  vapply(params, function(v) URLencode(format(v, scientific = FALSE, trim = TRUE), reserved = TRUE), ""),
                   collapse = "&")
   GET(paste0(url, "?", query))
 }
@@ -34,7 +35,7 @@ read_socrata <- function(url, page_size = 50000) {
     if (!is.null(order_by)) params[["$order"]] <- order_by
     resp <- socrata_get(url, params)
     body <- content(resp, as = "text", encoding = "UTF-8")
-    if (status_code(resp) == 400 && !is.null(order_by)) {
+    if (status_code(resp) == 400 && !is.null(order_by) && grepl(":id", body, fixed = TRUE)) {
       # Some Socrata views can't sort by :id. Start over without a sort order.
       message("Socrata refused $order=", order_by, ", so retrying without it: ", body)
       order_by <- NULL
