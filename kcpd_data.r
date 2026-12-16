@@ -16,13 +16,35 @@ sc <- spark_connect(method = "databricks")
 
 # Read a Socrata dataset page by page. Replaces RSocrata::read.socrata, which is no longer on CRAN.
 # Every package used here ships with the Databricks Runtime, so the job needs no extra libraries.
+socrata_get <- function(url, params) {
+  # Build the query by hand so the $ in $limit, $offset and $order is sent as is
+  query <- paste0(names(params), "=",
+                  vapply(params, function(v) URLencode(as.character(v), reserved = TRUE), ""),
+                  collapse = "&")
+  GET(paste0(url, "?", query))
+}
+
 read_socrata <- function(url, page_size = 50000) {
   pages <- list()
   offset <- 0
   types <- NULL
+  order_by <- ":id"
   repeat {
-    resp <- GET(url, query = list(`$limit` = page_size, `$offset` = offset, `$order` = ":id"))
-    stop_for_status(resp)
+    params <- list(`$limit` = page_size, `$offset` = offset)
+    if (!is.null(order_by)) params[["$order"]] <- order_by
+    resp <- socrata_get(url, params)
+    body <- content(resp, as = "text", encoding = "UTF-8")
+    if (status_code(resp) == 400 && !is.null(order_by)) {
+      # Some Socrata views can't sort by :id. Start over without a sort order.
+      message("Socrata refused $order=", order_by, ", so retrying without it: ", body)
+      order_by <- NULL
+      pages <- list()
+      offset <- 0
+      next
+    }
+    if (http_error(resp)) {
+      stop("Socrata request failed (HTTP ", status_code(resp), "): ", body)
+    }
     if (is.null(types)) {
       fields <- headers(resp)[["x-soda2-fields"]]
       soda_types <- headers(resp)[["x-soda2-types"]]
@@ -32,7 +54,7 @@ read_socrata <- function(url, page_size = 50000) {
         character(0)
       }
     }
-    page <- fromJSON(content(resp, as = "text", encoding = "UTF-8"), flatten = TRUE)
+    page <- fromJSON(body, flatten = TRUE)
     if (NROW(page) == 0) break
     pages[[length(pages) + 1]] <- page
     if (NROW(page) < page_size) break
